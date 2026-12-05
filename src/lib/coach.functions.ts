@@ -134,7 +134,9 @@ export const getCoachToday = createServerFn({ method: "POST" })
       });
     }
 
-    const openFlags = (flagsRes.data ?? []).filter((f) => !f.acknowledged);
+    const openFlags = (flagsRes.data ?? []).filter(
+      (f) => !f.acknowledged || f.blocks_diet || f.blocks_training,
+    );
     const injuries = Array.isArray(profile?.injuries)
       ? (profile.injuries as unknown[]).map(String).filter(Boolean)
       : [];

@@ -41,5 +41,6 @@ Findings verified by code trace + live mobile pass (433×805). Fix top-down; ite
 - Deep security scan running in background (results in Security view).
 
 ## Current work
-- [ ] Apply a consistent teen calorie floor to every target-generation and target-save path.
-- [ ] Canonicalize allergy labels and enforce allergy checks across all food suggestions.
+- [x] Apply the six selected security fixes: shield integrity, untrusted AI notes and chat roles, and protected health-review holds.
+- [ ] Apply a consistent teen calorie floor to every target-generation and target-save path. (Deferred: this request was limited to selected security findings.)
+- [ ] Canonicalize allergy labels and enforce allergy checks across all food suggestions. (Deferred: this request was limited to selected security findings.)

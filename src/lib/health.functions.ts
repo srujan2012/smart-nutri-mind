@@ -37,8 +37,8 @@ async function callGateway(body: unknown): Promise<string> {
 }
 
 /** Round-trip through JSON so Postgres jsonb columns accept the value. */
-function jsonSafe(v: unknown): Json {
-  return JSON.parse(JSON.stringify(v));
+function jsonSafe(v: unknown): Exclude<Json, null> {
+  return JSON.parse(JSON.stringify(v)) as Exclude<Json, null>;
 }
 
 function extractJson(s: string): unknown {
@@ -207,7 +207,7 @@ export const analyzeHealthReport = createServerFn({ method: "POST" })
         ? "No numeric values could be read from this document. Extracted values can be incorrect — please re-upload a clearer scan or enter values manually."
         : `Transcribed ${values.length} value${values.length === 1 ? "" : "s"}. ${flags.length} sit outside general reference ranges. This is not a diagnosis and extracted values can be incorrect.`;
 
-    await supabase
+    const { error: reportUpdateError } = await supabase
       .from("health_reports")
       .update({
         upload_status: "analyzed",
@@ -222,19 +222,43 @@ export const analyzeHealthReport = createServerFn({ method: "POST" })
         profile_mismatches: jsonSafe(profile_mismatches),
         alert_level,
         summary,
-        blocks_plan,
+        blocks_plan: Boolean(report.blocks_plan || blocks_plan),
       })
       .eq("id", data.reportId)
       .eq("user_id", userId);
+    if (reportUpdateError) throw new Error("Unable to safely update this report.");
 
-    await supabase
+    const { data: existingFlags, error: existingFlagsError } = await supabase
       .from("health_flags")
-      .delete()
+      .select("id, category, title, blocks_diet, blocks_training")
       .eq("report_id", data.reportId)
       .eq("user_id", userId);
-    if (flags.length) {
-      await supabase.from("health_flags").insert(
-        flags.map((f) => ({
+    if (existingFlagsError) throw new Error("Unable to verify existing safety flags.");
+
+    const retainedBlockingFlags = (existingFlags ?? []).filter(
+      (flag) => flag.blocks_diet || flag.blocks_training,
+    );
+    const removableFlagIds = (existingFlags ?? [])
+      .filter((flag) => !flag.blocks_diet && !flag.blocks_training)
+      .map((flag) => flag.id);
+    if (removableFlagIds.length > 0) {
+      const { error: deleteFlagsError } = await supabase
+        .from("health_flags")
+        .delete()
+        .eq("user_id", userId)
+        .in("id", removableFlagIds);
+      if (deleteFlagsError) throw new Error("Unable to update report flags.");
+    }
+
+    const newFlags = flags.filter(
+      (flag) =>
+        !retainedBlockingFlags.some(
+          (existing) => existing.category === flag.category && existing.title === flag.title,
+        ),
+    );
+    if (newFlags.length > 0) {
+      const { error: insertFlagsError } = await supabase.from("health_flags").insert(
+        newFlags.map((f) => ({
           user_id: userId,
           report_id: data.reportId,
           category: f.category,
@@ -246,6 +270,7 @@ export const analyzeHealthReport = createServerFn({ method: "POST" })
           blocks_training: f.blocks_training,
         })),
       );
+      if (insertFlagsError) throw new Error("Unable to save report safety flags.");
     }
 
     // satisfy any pending program requirement
@@ -296,7 +321,11 @@ export const getSafetyStatus = createServerFn({ method: "POST" })
       { data: reqs },
     ] = await Promise.all([
       supabase.from("profiles").select("weight_kg").eq("id", userId).maybeSingle(),
-      supabase.from("health_flags").select("*").eq("user_id", userId).eq("acknowledged", false),
+      supabase
+        .from("health_flags")
+        .select("*")
+        .eq("user_id", userId)
+        .or("acknowledged.eq.false,blocks_diet.eq.true,blocks_training.eq.true"),
       supabase
         .from("daily_metrics")
         .select("*")

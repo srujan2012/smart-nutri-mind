@@ -254,26 +254,6 @@ function HealthPage() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["health-reports"] }),
   });
 
-  const markReviewed = useMutation({
-    mutationFn: async (id: string) => {
-      const { error } = await supabase
-        .from("health_reports")
-        .update({ reviewed_by_professional: true, blocks_plan: false })
-        .eq("id", id);
-      if (error) throw error;
-      await supabase
-        .from("health_flags")
-        .update({ acknowledged: true, blocks_diet: false, blocks_training: false })
-        .eq("report_id", id);
-    },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["health-reports"] });
-      qc.invalidateQueries({ queryKey: ["health-flags"] });
-      qc.invalidateQueries({ queryKey: ["safety-status"] });
-      toast.success("Marked as reviewed by a professional. Personalised plans are active again.");
-    },
-  });
-
   const addRequirement = useMutation({
     mutationFn: async (v: { program: string; region: string; days: number; reminder: boolean }) => {
       const { data: u } = await supabase.auth.getUser();
@@ -628,13 +608,11 @@ function HealthPage() {
                       )}
                     </div>
 
-                    {!r.reviewed_by_professional && (
-                      <button
-                        onClick={() => markReviewed.mutate(r.id)}
-                        className="rounded-full border border-primary/40 px-4 py-2 text-xs text-primary hover:bg-primary/10"
-                      >
-                        A doctor has reviewed this report
-                      </button>
+                    {!r.reviewed_by_professional && r.blocks_plan && (
+                      <p className="rounded-xl border border-warning/40 bg-warning/5 p-3 text-xs text-warning">
+                        Personalised plans remain paused until a qualified professional reviews this
+                        report. This app cannot verify professional review here.
+                      </p>
                     )}
                     <p className="text-[10px] text-muted-foreground">
                       AI transcription can misread numbers. Values here are not a diagnosis and must
