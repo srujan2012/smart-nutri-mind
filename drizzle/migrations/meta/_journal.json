@@ -8,6 +8,13 @@
       "when": 1796440501603,
       "tag": "0000_protect_shields_and_health_reviews",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796749661706,
+      "tag": "0001_teen_calorie_guardrails_ai_consent",
+      "breakpoints": true
     }
   ]
 }
