@@ -3,6 +3,7 @@
 // Everything in this file is transparent maths, not AI guessing: each score exposes the
 // exact factors that produced it, so the app can explain (and the user can correct) it.
 // Confidence is always reported, because a twin built on 2 days of data is a guess.
+import { TEEN_CALORIE_FLOOR } from "@/lib/nutrition-targets";
 
 export type Confidence = "low" | "medium" | "high";
 
@@ -314,7 +315,7 @@ export function buildDailyPlan(twin: Twin, input: TwinInputs): DailyPlan {
     if (twin.trendKgPerWeek < low) {
       delta = Math.round(input.calorie_target * 0.05);
       why = `You're trending ${twin.trendKgPerWeek} kg/week, faster than the ${low} to ${high} kg/week range that's safe for a "${goal}" goal — a 5% increase slows it down.`;
-    } else if (twin.trendKgPerWeek > high) {
+    } else if (twin.trendKgPerWeek > high && !isTeen) {
       delta = -Math.round(input.calorie_target * 0.05);
       why = `You're trending ${twin.trendKgPerWeek > 0 ? "+" : ""}${twin.trendKgPerWeek} kg/week, above the ${low} to ${high} kg/week range for a "${goal}" goal — one small 5% step down, never a crash cut.`;
     } else {
@@ -324,7 +325,7 @@ export function buildDailyPlan(twin: Twin, input: TwinInputs): DailyPlan {
     why = `Adherence is ${twin.adherence}%. Changing the number won't help while the current one isn't being followed, so the target holds.`;
   }
   let calorieValue = input.calorie_target + delta;
-  const floor = isTeen ? Math.round(input.calorie_target * 0.9) : 1200;
+  const floor = isTeen ? TEEN_CALORIE_FLOOR : 1200;
   if (calorieValue < floor) {
     calorieValue = floor;
     capped = true;
@@ -343,7 +344,7 @@ export function buildDailyPlan(twin: Twin, input: TwinInputs): DailyPlan {
     nutritionDetail =
       "Structured targets are paused while a health flag is open. Stick to balanced plates, regular meals and steady hydration until a professional reviews the report.";
   } else if (input.daily_budget) {
-    nutritionDetail += ` Budget-aware: build around staples (eggs, dal/lentils, curd, seasonal veg, peanuts, oats) to stay near your ${input.daily_budget}/day.`;
+    nutritionDetail += ` Budget-aware: build around affordable staples that fit your food preferences and allergy profile to stay near your ${input.daily_budget}/day.`;
   }
   if (twin.loadFlag === "spike" || twin.readinessBand === "peak") {
     nutritionDetail += " Put most carbs in the meals either side of training today.";

@@ -2,7 +2,7 @@
 // No AI guessing here: the maths is transparent so the reason can be explained exactly.
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-import { computeTargets, type ActivityLevel, type Goal, type Sex } from "@/lib/nutrition-targets";
+import { computeTargets, TEEN_CALORIE_FLOOR, type ActivityLevel, type Goal, type Sex } from "@/lib/nutrition-targets";
 
 export interface RecalibrationResult {
   applied: boolean;
@@ -117,6 +117,8 @@ export const recalibrateTargets = createServerFn({ method: "POST" })
     if (trend < band.low) {
       newCalories = Math.round(oldCalories * (1 + MAX_STEP_PCT));
       reason = `You're trending ${trend.toFixed(2)} kg/week, faster than the safe ${band.low} to ${band.high} kg/week range for a "${goal}" goal. Calories go up ${Math.round(MAX_STEP_PCT * 100)}% to slow the rate and protect muscle and energy levels.`;
+    } else if (trend > band.high && isTeen) {
+      reason = `Under 18, calorie targets are not reduced for weight change. Your target stays at or above the growth-supporting estimate; speak with a qualified professional about concerns.`;
     } else if (trend > band.high) {
       newCalories = Math.round(oldCalories * (1 - MAX_STEP_PCT));
       reason = `You're trending ${trend > 0 ? "+" : ""}${trend.toFixed(2)} kg/week, above the ${band.low} to ${band.high} kg/week range for a "${goal}" goal. Calories come down ${Math.round(MAX_STEP_PCT * 100)}% — a single small step, not a crash cut.`;
@@ -127,8 +129,7 @@ export const recalibrateTargets = createServerFn({ method: "POST" })
     // ---- Safety floors ----
     let safety: string | null = null;
     const absoluteFloor = sex === "female" ? 1200 : 1500;
-    const teenFloor = Math.round(baseline.calories * 0.9);
-    const floor = isTeen ? Math.max(absoluteFloor, teenFloor) : absoluteFloor;
+    const floor = isTeen ? Math.max(TEEN_CALORIE_FLOOR, baseline.calories) : absoluteFloor;
     const ceiling = Math.round(baseline.calories * 1.25);
 
     if (newCalories < floor) {
@@ -150,7 +151,7 @@ export const recalibrateTargets = createServerFn({ method: "POST" })
       const remainder = newCalories - newProtein * 4;
       const fat = Math.round((remainder * 0.3) / 9);
       const carbs = Math.round((remainder * 0.7) / 4);
-      await supabase
+      const { error: saveError } = await supabase
         .from("profiles")
         .update({
           calorie_target: newCalories,
@@ -159,6 +160,7 @@ export const recalibrateTargets = createServerFn({ method: "POST" })
           carbs_target: carbs,
         })
         .eq("id", userId);
+      if (saveError) throw new Error(`Could not save your updated nutrition targets: ${saveError.message}`);
     }
 
     await supabase.from("plan_adjustments").insert({

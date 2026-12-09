@@ -22,6 +22,8 @@ export interface Targets {
   water_ml: number;
 }
 
+export const TEEN_CALORIE_FLOOR = 1800;
+
 const activityFactor: Record<ActivityLevel, number> = {
   sedentary: 1.2,
   light: 1.375,
@@ -43,7 +45,11 @@ export function computeTargets(i: TargetsInput): Targets {
       ? 10 * i.weight_kg + 6.25 * i.height_cm - 5 * i.age - 161
       : 10 * i.weight_kg + 6.25 * i.height_cm - 5 * i.age + 5;
   const tdee = bmr * activityFactor[i.activity];
-  const calories = Math.round(tdee + goalDelta[i.goal]);
+  const isTeen = i.age < 18;
+  const calories = Math.max(
+    isTeen ? TEEN_CALORIE_FLOOR : 0,
+    Math.round(tdee + (isTeen ? 0 : goalDelta[i.goal])),
+  );
 
   const proteinFactor =
     i.activity === "athlete" || i.goal === "gain" || i.goal === "recomp" ? 1.9 : 1.6;

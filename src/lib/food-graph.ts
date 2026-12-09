@@ -30,28 +30,58 @@ export function buildFoodGraph(rows: EngineFood[]): FoodGraph {
 // An allergy to X rules out more than literal "X": these derivatives must
 // also be blocked, checked against both food names and allergen tags.
 const DERIVATIVES: Record<string, string[]> = {
-  peanut: ["peanut oil", "peanut butter", "groundnut", "satay", "kaju katli"],
-  "tree nuts": ["almond", "cashew", "walnut", "pistachio", "pecan", "hazelnut", "macadamia", "praline"],
-  milk: ["paneer", "cheese", "butter", "ghee", "yogurt", "curd", "whey", "casein", "cream", "khoya", "mawa", "lactose"],
-  egg: ["mayonnaise", "mayo", "albumin", "meringue", "egg wash"],
-  wheat: ["atta", "maida", "semolina", "sooji", "rava", "gluten", "bread", "pasta", "noodle", "couscous", "seitan"],
+  peanut: ["peanut oil", "peanut butter", "groundnut", "ground nut", "satay"],
+  "tree nuts": ["almond", "cashew", "kaju", "walnut", "pistachio", "pecan", "hazelnut", "macadamia", "praline", "kaju katli"],
+  milk: ["dairy", "paneer", "cheese", "butter", "ghee", "yogurt", "curd", "whey", "casein", "cream", "khoya", "mawa", "lactose"],
+  egg: ["eggs", "egg white", "egg yolk", "mayonnaise", "mayo", "albumin", "meringue", "egg wash"],
+  wheat: ["gluten", "atta", "maida", "semolina", "sooji", "rava", "bread", "pasta", "noodle", "couscous", "seitan"],
   soy: ["tofu", "soy sauce", "edamame", "miso", "tempeh", "soybean", "soya"],
   fish: ["fish oil", "anchovy", "worcestershire", "surimi"],
   shellfish: ["shrimp", "prawn", "crab", "lobster", "crayfish", "squid", "oyster", "clam", "mussel"],
   sesame: ["tahini", "til"],
   mustard: ["raee", "rai", "sarson"],
-  sulphites: ["wine", "vinegar", "dried fruit"],
+  sulphites: ["sulfite", "sulfites", "sulphite", "wine", "vinegar", "dried fruit"],
+  corn: ["maize", "corn oil", "corn starch", "cornstarch", "cornmeal", "corn syrup"],
 };
+
+const ALLERGEN_ALIASES: Record<string, string> = {
+  peanut: "peanut", peanuts: "peanut", groundnut: "peanut", groundnuts: "peanut",
+  "tree nut": "tree nuts", "tree nuts": "tree nuts", nuts: "tree nuts",
+  dairy: "milk", milk: "milk", lactose: "milk",
+  egg: "egg", eggs: "egg",
+  wheat: "wheat", gluten: "wheat", "wheat gluten": "wheat",
+  soy: "soy", soya: "soy", soybean: "soy",
+  fish: "fish", shellfish: "shellfish", sesame: "sesame", mustard: "mustard",
+  sulfite: "sulphites", sulfites: "sulphites", sulphite: "sulphites", sulphites: "sulphites",
+  corn: "corn", maize: "corn",
+};
+
+function normalizedAllergenText(text: string): string {
+  return text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\u2010-\u2015-]/g, " ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .replace(/\s+/g, " ");
+}
+
+/** Convert stored display labels and common synonyms into stable allergen keys. */
+export function normalizeAllergies(allergies: readonly string[]): string[] {
+  return [...new Set(allergies
+    .map(normalizedAllergenText)
+    .filter(Boolean)
+    .map((allergy) => ALLERGEN_ALIASES[allergy] ?? allergy))];
+}
 
 /** True when the free text conflicts with any of the user's allergies. */
 export function conflictsWithAllergens(text: string, allergies: string[]): boolean {
-  const t = text.toLowerCase();
-  for (const allergyRaw of allergies) {
-    const allergy = allergyRaw.trim().toLowerCase();
-    if (!allergy) continue;
+  const haystack = ` ${normalizedAllergenText(text)} `;
+  for (const allergy of normalizeAllergies(allergies)) {
     const terms = [allergy, ...(DERIVATIVES[allergy] ?? [])];
     for (const term of terms) {
-      if (t.includes(term)) return true;
+      const needle = normalizedAllergenText(term);
+      if (needle && haystack.includes(` ${needle} `)) return true;
     }
   }
   return false;
@@ -64,7 +94,7 @@ export function filterAllergenSuggestions<T extends { name?: string }>(
   const safe: T[] = [];
   const blocked: string[] = [];
   for (const item of items) {
-    const hay = [item.name ?? "", ...Object.values(item).filter((v) => typeof v === "string" && v.length < 200)].join(" ");
+    const hay = JSON.stringify(item);
     if (allergies.length && conflictsWithAllergens(hay, allergies)) {
       blocked.push(item.name ?? "unknown item");
     } else {
@@ -126,16 +156,18 @@ const COMPLEMENT_PAIRS: { a: string[]; b: string[]; why: string }[] = [
   },
 ];
 
-export function complementFor(foodName: string): { pair: string; why: string } | null {
+export function complementFor(foodName: string, allergies: string[] = []): { pair: string; why: string } | null {
   const toks = normalizeFoodName(foodName);
   for (const pair of COMPLEMENT_PAIRS) {
     const inA = pair.a.some((k) => toks.some((t) => k.includes(t) || t.includes(k)));
     const inB = pair.b.some((k) => toks.some((t) => k.includes(t) || t.includes(k)));
     if (inA) {
-      return { pair: `pair with one of: ${pair.b.slice(0, 4).join(", ")}`, why: pair.why };
+      const safePairs = pair.b.filter((name) => !conflictsWithAllergens(name, allergies)).slice(0, 4);
+      if (safePairs.length) return { pair: `pair with one of: ${safePairs.join(", ")}`, why: pair.why };
     }
     if (inB) {
-      return { pair: `pair with one of: ${pair.a.slice(0, 4).join(", ")}`, why: pair.why };
+      const safePairs = pair.a.filter((name) => !conflictsWithAllergens(name, allergies)).slice(0, 4);
+      if (safePairs.length) return { pair: `pair with one of: ${safePairs.join(", ")}`, why: pair.why };
     }
   }
   return null;
@@ -150,7 +182,7 @@ export function complementsForPlate(
   const seen = new Set<string>();
   for (const name of foodNames) {
     if (conflictsWithAllergens(name, allergies)) continue;
-    const c = complementFor(name);
+    const c = complementFor(name, allergies);
     if (c && !seen.has(c.why)) {
       seen.add(c.why);
       out.push({ ...c, from: name });

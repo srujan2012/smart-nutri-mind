@@ -20,6 +20,12 @@ const CLAIM_PATTERNS: { re: RegExp; replacement: string }[] = [
 
 export type GuardedText = { text: string; flagged: boolean };
 
+export function assertAiConsent(profile: { consent_ai?: boolean | null } | null): void {
+  if (profile?.consent_ai !== true) {
+    throw new Error("AI personalisation is off. Turn it on in Settings before using AI features.");
+  }
+}
+
 export function guardMedicalClaims(text: string): GuardedText {
   let flagged = false;
   let out = text;
@@ -33,16 +39,27 @@ export function guardMedicalClaims(text: string): GuardedText {
   return { text: out, flagged };
 }
 
-export function filterSuggestions<T extends { name?: string }>(items: T[], allergies: string[]) {
+export function filterSuggestions<T>(items: T[], allergies: string[]) {
   const safe: T[] = [];
   const blocked: string[] = [];
   for (const item of items) {
-    const hay = [
-      item.name ?? "",
-      ...Object.values(item).filter((v) => typeof v === "string" && v.length < 200),
-    ].join(" ");
-    if (allergies.length && conflictsWithAllergens(hay, allergies)) blocked.push(item.name ?? "item");
+    const record = typeof item === "object" && item !== null ? item as { name?: unknown } : null;
+    const hay = JSON.stringify(item);
+    if (allergies.length && conflictsWithAllergens(hay, allergies)) {
+      blocked.push(typeof record?.name === "string" ? record.name : "item");
+    }
     else safe.push(item);
   }
   return { safe, blocked };
+}
+
+/** Remove any sentence that could accidentally recommend an allergen or derivative. */
+export function guardAllergenAdvice(text: string, allergies: string[]): { text: string; filtered: boolean } {
+  if (allergies.length === 0) return { text, filtered: false };
+  const chunks = text.split(/(?<=[.!?])\s+|\n+/).filter((chunk) => chunk.trim().length > 0);
+  const safeChunks = chunks.filter((chunk) => !conflictsWithAllergens(chunk, allergies));
+  if (safeChunks.length === chunks.length) return { text, filtered: false };
+  const safeText = safeChunks.join("\n").trim();
+  const note = "Food suggestions that may conflict with your allergy profile were omitted. Check ingredient labels and cross-contact warnings.";
+  return { text: safeText ? `${safeText}\n\n${note}` : note, filtered: true };
 }

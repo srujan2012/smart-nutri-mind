@@ -10,9 +10,10 @@ import {
   computeMealNutrition, engineAgreesWithAi, matchFoodInDb, parsePortion, scaleFood,
   type EngineFood,
 } from "@/lib/nutrition-engine";
-import { complementsForPlate } from "@/lib/food-graph";
-import { filterSuggestions, guardMedicalClaims } from "@/lib/safety";
+import { complementsForPlate, conflictsWithAllergens, normalizeAllergies } from "@/lib/food-graph";
+import { assertAiConsent, filterSuggestions, guardAllergenAdvice, guardMedicalClaims } from "@/lib/safety";
 import { buildPersonalizationSignals, renderPersonalizationPrompt, type PersonalizationMeal } from "@/lib/personalization";
+import { bandFor } from "@/lib/uncertainty";
 
 /** Shared columns fetched from the food database for the calculation engine. */
 const FOOD_ENGINE_COLUMNS =
@@ -106,7 +107,7 @@ function profileTargets(profile: {
 }
 
 function allergyClause(profile: { allergies?: string[] | null } | null): string {
-  const a = (profile?.allergies ?? []).filter(Boolean);
+  const a = normalizeAllergies(profile?.allergies ?? []);
   if (a.length === 0) return "";
   return ` STRICT ALLERGIES — NEVER suggest, include, or hide these ingredients in ANY food, sauce, drink, add-on, recipe, grocery item, or substitute (also exclude derivatives, e.g. peanut → peanut oil, peanut butter): ${a.join(", ")}. If a recipe would require any of these, replace with a safe alternative and note the swap.`;
 }
@@ -263,6 +264,7 @@ export const analyzeMeal = createServerFn({ method: "POST" })
       .select("*")
       .eq("id", context.userId)
       .maybeSingle();
+    assertAiConsent(profile);
 
     const today = startOfLocalDay(profile?.timezone);
     const { data: todayMeals } = await context.supabase
@@ -345,17 +347,37 @@ Consider the user's profile when scoring and recommending. ${profileCtx}${person
     const allergies = (profile?.allergies ?? []) as string[];
     const thisMeal = filterSuggestions(parsed.add_to_this_meal, allergies);
     const nextMeal = filterSuggestions(parsed.add_to_next_meal, allergies);
+    const safeRecommendations = filterSuggestions(parsed.recommendations, allergies);
     const graphComplements = complementsForPlate(
       parsed.foods.map((f) => f.name),
       allergies,
     );
+
+    const aiRange = (value: number): [number, number] => {
+      const band = bandFor(value, 0.45, false);
+      return [band.low, band.high];
+    };
+    const adoptedRanges = useEngine
+      ? engine.ranges
+      : {
+          calories: aiRange(finalMacros.calories),
+          protein: aiRange(finalMacros.protein),
+          carbs: aiRange(finalMacros.carbs),
+          fat: aiRange(finalMacros.fat),
+          fiber: aiRange(finalMacros.fiber),
+        };
+    const blockedSuggestions = [
+      ...thisMeal.blocked,
+      ...nextMeal.blocked,
+      ...safeRecommendations.blocked,
+    ];
 
     const engineSummary = {
       source: useEngine ? ("database" as const) : ("ai" as const),
       coverage: engine.coverage,
       matched: engine.matchedCount,
       total: engine.totalCount,
-      ranges: engine.ranges,
+      ranges: adoptedRanges,
       sources: engine.sources,
     };
 
@@ -378,11 +400,11 @@ Consider the user's profile when scoring and recommending. ${profileCtx}${person
         plate_balance: parsed.plate_balance,
         add_to_this_meal: thisMeal.safe,
         add_to_next_meal: nextMeal.safe,
-        recommendations: parsed.recommendations,
+        recommendations: safeRecommendations.safe,
         confidence: parsed.confidence,
         engine: engineSummary,
         complements: graphComplements,
-        blocked_add_ons: [...thisMeal.blocked, ...nextMeal.blocked],
+        blocked_add_ons: blockedSuggestions,
         ai_estimate_calories: useEngine ? parsed.calories : null,
       },
 
@@ -398,7 +420,8 @@ Consider the user's profile when scoring and recommending. ${profileCtx}${person
       fiber: finalMacros.fiber,
       add_to_this_meal: thisMeal.safe,
       add_to_next_meal: nextMeal.safe,
-      blocked_add_ons: [...thisMeal.blocked, ...nextMeal.blocked],
+      recommendations: safeRecommendations.safe,
+      blocked_add_ons: blockedSuggestions,
       engine: {
         ...engineSummary,
         items: engine.items,
@@ -448,6 +471,7 @@ export const chatWithAI = createServerFn({ method: "POST" })
       .select("*")
       .eq("id", context.userId)
       .maybeSingle();
+    assertAiConsent(profile);
 
     const today = startOfLocalDay(profile?.timezone);
     const { data: meals } = await context.supabase
@@ -509,7 +533,8 @@ export const chatWithAI = createServerFn({ method: "POST" })
 
     // Privacy & Safety Layer: scrub medical claims, never diagnose.
     const guarded = guardMedicalClaims(content);
-    return { content: guarded.text };
+    const allergyGuarded = guardAllergenAdvice(guarded.text, profile?.allergies ?? []);
+    return { content: allergyGuarded.text };
   });
 
 // ---------- Generate meal plan ----------
@@ -522,6 +547,7 @@ export const generateMealPlan = createServerFn({ method: "POST" })
       .eq("id", context.userId)
       .maybeSingle();
     if (!profile) throw new Error("Complete your profile first.");
+    assertAiConsent(profile);
 
     const today = startOfLocalDay(profile?.timezone);
     const { data: meals } = await context.supabase
@@ -588,7 +614,17 @@ Use fridge ingredients first. Prefer recipes from the latest fridge scan when th
       grocery_items: z.array(GrocerySuggestionSchema).default([]),
     }).parse(extractJson(content));
 
-    const groceryRows = parsed.grocery_items.slice(0, 24).map((item) => ({
+    const allergies = profile.allergies ?? [];
+    const safeMeals = filterSuggestions(parsed.meals, allergies).safe;
+    const safeNextMealRecommendations = filterSuggestions(parsed.next_meal_recommendations, allergies).safe;
+    const safeGroceryItems = filterSuggestions(
+      parsed.grocery_items.map((item) => ({
+        ...item,
+        substitutes: filterSuggestions(item.substitutes, allergies).safe,
+      })),
+      allergies,
+    ).safe;
+    const groceryRows = safeGroceryItems.slice(0, 24).map((item) => ({
       user_id: context.userId,
       name: item.name,
       amount: item.amount,
@@ -604,6 +640,9 @@ Use fridge ingredients first. Prefer recipes from the latest fridge scan when th
 
     return {
       ...parsed,
+      meals: safeMeals,
+      next_meal_recommendations: safeNextMealRecommendations,
+      grocery_items: safeGroceryItems,
       remaining,
       daily_targets: targets,
       pantry_available: latestPantry?.items ?? [],
@@ -639,6 +678,15 @@ export const addToMeal = createServerFn({ method: "POST" })
     if (readErr) throw new Error(readErr.message);
     if (!meal) throw new Error("Meal not found");
 
+    const { data: profile } = await context.supabase
+      .from("profiles")
+      .select("allergies, consent_ai")
+      .eq("id", context.userId)
+      .maybeSingle();
+    if (conflictsWithAllergens(`${data.item.name} ${data.item.amount}`, profile?.allergies ?? [])) {
+      throw new Error("That item may conflict with an allergy in your profile and was not added.");
+    }
+
     let macros: MacroTotals = {
       calories: data.item.calories,
       protein: data.item.protein,
@@ -664,6 +712,7 @@ export const addToMeal = createServerFn({ method: "POST" })
     }
     if (!macros.calories && !macros.protein && !macros.carbs && !macros.fat && !macros.fiber) {
       // No database match — fall back to the AI estimate.
+      assertAiConsent(profile);
       const content = await callGateway({
         model: "google/gemini-2.5-flash",
         messages: [
@@ -715,6 +764,7 @@ export const suggestSubstitutes = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const { data: profile } = await context.supabase
       .from("profiles").select("*").eq("id", context.userId).maybeSingle();
+    assertAiConsent(profile);
     const system = `Suggest 3 smart grocery substitutes for an out-of-stock item. Respect diet: ${profile?.food_preference ?? "any"}. Country: ${profile?.country ?? "any"}. Conditions: ${(profile?.conditions ?? []).join(", ") || "none"}.${allergyClause(profile)}${sportContext(profile)} Return ONLY JSON: {"substitutes":[{"name":string,"why":string (why it works nutritionally / culinarily)}]}`;
     const content = await callGateway({
       model: "google/gemini-2.5-flash",
@@ -726,13 +776,14 @@ export const suggestSubstitutes = createServerFn({ method: "POST" })
     const parsed = z.object({
       substitutes: z.array(z.object({ name: z.string(), why: z.string().default("") })).default([]),
     }).parse(extractJson(content));
+    const substitutes = filterSuggestions(parsed.substitutes, profile?.allergies ?? []).safe;
     const { error } = await context.supabase
       .from("grocery_items")
-      .update({ substitutes: parsed.substitutes, unavailable: true })
+      .update({ substitutes, unavailable: true })
       .eq("id", data.itemId)
       .eq("user_id", context.userId);
     if (error) throw new Error(error.message);
-    return parsed;
+    return { substitutes };
   });
 
 
@@ -786,6 +837,7 @@ export const scanFridge = createServerFn({ method: "POST" })
       .select("*")
       .eq("id", context.userId)
       .maybeSingle();
+    assertAiConsent(profile);
 
     const today = startOfLocalDay(profile?.timezone);
     const { data: meals } = await context.supabase
@@ -829,6 +881,7 @@ Give 3-5 meal ideas, ranked best first. For each grocery_items/missing_staples/n
     });
 
     const parsed = FridgeScanSchema.parse(extractJson(content));
+    const allergies = profile?.allergies ?? [];
     const emptySugg = { aisle: "Other", substitutes: [] as { name: string; why: string }[] };
     const normalizedMissing = parsed.missing_staples.map((item) =>
       typeof item === "string"
@@ -843,8 +896,23 @@ Give 3-5 meal ideas, ranked best first. For each grocery_items/missing_staples/n
           : { ...emptySugg, ...item },
       ),
     }));
+    const safeMissing = filterSuggestions(
+      normalizedMissing.map((item) => ({
+        ...item,
+        substitutes: filterSuggestions(item.substitutes, allergies).safe,
+      })),
+      allergies,
+    ).safe;
+    const safeMeals = filterSuggestions(normalizedMeals, allergies).safe;
+    const safeGrocery = filterSuggestions(
+      parsed.grocery_items.map((item) => ({
+        ...item,
+        substitutes: filterSuggestions(item.substitutes, allergies).safe,
+      })),
+      allergies,
+    ).safe;
     const groceryByName = new Map<string, z.infer<typeof GrocerySuggestionSchema>>();
-    [...normalizedMissing, ...parsed.grocery_items, ...normalizedMeals.flatMap((m) => m.needs)].forEach((item) => {
+    [...safeMissing, ...safeGrocery, ...safeMeals.flatMap((m) => m.needs)].forEach((item) => {
       if (!item.name) return;
       groceryByName.set(item.name.toLowerCase(), item);
     });
@@ -864,9 +932,11 @@ Give 3-5 meal ideas, ranked best first. For each grocery_items/missing_staples/n
       .insert({
         user_id: context.userId,
         items: parsed.items,
-        missing_staples: normalizedMissing,
-        meal_ideas: normalizedMeals,
-        best_pick: parsed.best_pick ?? null,
+        missing_staples: safeMissing,
+        meal_ideas: safeMeals,
+        best_pick: safeMeals.some((meal) => meal.name === parsed.best_pick)
+          ? parsed.best_pick ?? null
+          : safeMeals[0]?.name ?? null,
         note: data.note ?? null,
       })
       .select("id")
@@ -880,8 +950,8 @@ Give 3-5 meal ideas, ranked best first. For each grocery_items/missing_staples/n
     return {
       ...parsed,
       id: saved.id,
-      missing_staples: normalizedMissing,
-      meal_ideas: normalizedMeals,
+      missing_staples: safeMissing,
+      meal_ideas: safeMeals,
       grocery_items: Array.from(groceryByName.values()),
       remaining,
       daily_targets: targets,

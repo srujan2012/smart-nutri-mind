@@ -162,7 +162,7 @@ export function buildFuelPlan(inp: AthleteInputs, dayType: DayType): FuelPlan {
       { when: "End of day", what: "Full recovery meal + 7–9 h sleep", why: "Tomorrow's performance is decided tonight." },
     ],
     travel: [
-      { when: "Pack ahead", what: "Nuts, fruit, oat bars, jerky/paneer, shaker", why: "Airport/roadside options are often high-fat and low-protein." },
+      { when: "Pack ahead", what: "Fruit, sealed allergen-labeled snack bars, and a protein option verified safe for you", why: "Airport and roadside choices vary; check ingredient and cross-contact labels before eating." },
       { when: "Every 2 h", what: "150–250 ml water", why: "Cabin air and long sitting dehydrate you quietly." },
       { when: "Meals", what: "Keep protein at each meal, choose plain carbs", why: "Protects muscle when training volume drops." },
       { when: "On arrival", what: "Light walk + daylight exposure", why: "Speeds circadian adjustment and reduces stiffness." },
