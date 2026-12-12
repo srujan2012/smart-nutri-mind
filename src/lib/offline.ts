@@ -39,6 +39,21 @@ export function cacheAgeLabel(at: number): string {
   return `${Math.round(hours / 24)} d ago`;
 }
 
+/** Remove locally mirrored account data when the signed-in identity changes. */
+export function clearOfflineCache(): void {
+  if (typeof window === "undefined") return;
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const key = window.localStorage.key(i);
+      if (key?.startsWith(PREFIX)) keys.push(key);
+    }
+    keys.forEach((key) => window.localStorage.removeItem(key));
+  } catch {
+    // Browser storage can be unavailable; this cache is best-effort.
+  }
+}
+
 /**
  * Wrap a TanStack Query queryFn with offline mirroring. On network failure it
  * serves the last cached value instead of throwing, and the `isStaleCache`

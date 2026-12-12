@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
+import { conflictsWithAllergens } from "@/lib/food-graph";
 import {
   Search, ScanBarcode, Plus, ShieldAlert, BadgeCheck, Info, Utensils, ShoppingCart,
   ChevronDown, Camera, Database, X,
@@ -107,7 +108,7 @@ function FoodsPage() {
   const visible = useMemo(() => {
     if (!foods) return [];
     if (!hideAllergens || allergies.length === 0) return foods;
-    return foods.filter((f) => !f.allergens.some((a) => allergies.includes(a)));
+    return foods.filter((f) => !conflictsWithAllergens(`${f.name} ${f.allergens.join(" ")} ${(f.ingredients ?? []).join(" ")}`, allergies));
   }, [foods, hideAllergens, allergies]);
 
   const hiddenCount = (foods?.length ?? 0) - visible.length;
@@ -116,7 +117,7 @@ function FoodsPage() {
     const mult = servings[f.id] ?? 1;
     const { data: u } = await supabase.auth.getUser();
     if (!u.user) return;
-    if (f.allergens.some((a) => allergies.includes(a))) {
+    if (conflictsWithAllergens(`${f.name} ${f.allergens.join(" ")} ${(f.ingredients ?? []).join(" ")}`, allergies)) {
       toast.error(`${f.name} contains one of your declared allergens — not logged.`);
       return;
     }
@@ -285,7 +286,7 @@ function FoodsPage() {
                         <span
                           key={a}
                           className={`rounded-full px-2 py-0.5 text-[10px] ${
-                            allergies.includes(a) ? "bg-destructive/20 text-destructive" : "bg-warning/10 text-warning"
+                            conflictsWithAllergens(a, allergies) ? "bg-destructive/20 text-destructive" : "bg-warning/10 text-warning"
                           }`}
                         >
                           contains {a}

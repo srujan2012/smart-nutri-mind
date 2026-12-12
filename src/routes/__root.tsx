@@ -16,6 +16,7 @@ import { reportLovableError } from "../lib/lovable-error-reporting";
 import { supabase } from "@/integrations/supabase/client";
 import { Toaster } from "sonner";
 import { applyTheme, type Theme } from "@/lib/theme";
+import { clearOfflineCache } from "@/lib/offline";
 
 function NotFoundComponent() {
   return (
@@ -134,7 +135,12 @@ function RootComponent() {
     const { data } = supabase.auth.onAuthStateChange((event) => {
       if (event === "SIGNED_IN" || event === "SIGNED_OUT" || event === "USER_UPDATED") {
         router.invalidate();
-        if (event !== "SIGNED_OUT") queryClient.invalidateQueries();
+        if (event === "SIGNED_OUT") {
+          queryClient.clear();
+          clearOfflineCache();
+        } else {
+          queryClient.invalidateQueries();
+        }
       }
     });
     return () => data.subscription.unsubscribe();

@@ -1,5 +1,5 @@
 import { createFileRoute, useRouter } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { computeTargets, bmi, type ActivityLevel, type Goal, type Sex } from "@/lib/nutrition-targets";
 import { toast } from "sonner";
@@ -102,6 +102,21 @@ function Onboarding() {
   const [consent_ai, setConsentAi] = useState(true);
   const [consent_analytics, setConsentAnalytics] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const { data: user } = await supabase.auth.getUser();
+      if (!user.user) return;
+      const { data: profile } = await supabase
+        .from("profiles")
+        .select("allergies")
+        .eq("id", user.user.id)
+        .maybeSingle();
+      if (active && Array.isArray(profile?.allergies)) setAllergies(profile.allergies);
+    })();
+    return () => { active = false; };
+  }, []);
 
   const toggle = (arr: string[], v: string, set: (a: string[]) => void) => {
     set(arr.includes(v) ? arr.filter((x) => x !== v) : [...arr, v]);

@@ -6,6 +6,7 @@ import { suggestSubstitutes } from "@/lib/nutrition.functions";
 import { useState } from "react";
 import { ShoppingCart, Sparkles, RefreshCw, Check, X, Trash2, Plus } from "lucide-react";
 import { toast } from "sonner";
+import { conflictsWithAllergens, filterAllergenSuggestions } from "@/lib/food-graph";
 
 export const Route = createFileRoute("/_authenticated/grocery")({
   component: Grocery,
@@ -33,6 +34,17 @@ function Grocery() {
   const swap = useServerFn(suggestSubstitutes);
   const [swapping, setSwapping] = useState<string | null>(null);
   const [newItem, setNewItem] = useState("");
+
+  const { data: profile } = useQuery({
+    queryKey: ["profile"],
+    queryFn: async () => {
+      const { data: u } = await supabase.auth.getUser();
+      if (!u.user) return null;
+      const { data } = await supabase.from("profiles").select("allergies").eq("id", u.user.id).maybeSingle();
+      return data;
+    },
+  });
+  const allergies = profile?.allergies ?? [];
 
   const { data: items = [] } = useQuery({
     queryKey: ["grocery-list"],
@@ -79,6 +91,10 @@ function Grocery() {
     }
   };
   const acceptSubstitute = async (item: Item, sub: { name: string; why: string }) => {
+    if (conflictsWithAllergens(`${sub.name} ${sub.why}`, allergies)) {
+      toast.error("That swap may conflict with an allergy in your profile.");
+      return;
+    }
     const { data: u } = await supabase.auth.getUser();
     if (!u.user) return;
     await supabase.from("grocery_items").insert({
@@ -155,7 +171,7 @@ function Grocery() {
           <div className="space-y-2">
             {grouped.get(aisle)!.map((item) => {
               const subs = Array.isArray(item.substitutes)
-                ? (item.substitutes as { name: string; why: string }[])
+                ? filterAllergenSuggestions(item.substitutes as { name: string; why: string }[], allergies).safe
                 : [];
               return (
                 <div
